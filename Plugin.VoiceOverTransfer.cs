@@ -142,15 +142,18 @@ namespace Kurisu.VoiceOverTools
         /// </summary>
         internal (int Replaced, int Failed) RunImport(TransferSettings aSettings, List<TransferRow> aRows)
         {
-            int replaced = 0, failed = 0;
+            int replaced = 0, failed = 0, staging = 0;
             var temp = Path.Combine(Path.GetTempPath(), "Kurisu.VoiceOverImport", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(temp);
 
+            var rows = VoiceOverTransferCore.RowsToApply(aRows).ToList();
+            var window = BatchProgressWindow.Open("Import Voice-Overs");
+
             try
             {
-                foreach (var row in VoiceOverTransferCore.RowsToApply(aRows).ToList())
-                {
-                    try
+                var summary = RunAssetChangeBatches(
+                    rows,
+                    aPrepare: row =>
                     {
                         var asset = Session.GetObjectById(row.Record.AssetId);
                         if (asset == null || !asset.IsValid)
@@ -159,51 +162,78 @@ namespace Kurisu.VoiceOverTools
                         var source = Path.Combine(aSettings.Folder, row.Choice);
 
                         // One folder per row, so two rows can never share a staged path.
-                        var rowFolder = Path.Combine(temp, (replaced + failed).ToString());
+                        var rowFolder = Path.Combine(temp, (staging++).ToString());
                         Directory.CreateDirectory(rowFolder);
                         var staged = Path.Combine(rowFolder, VoiceOverTransferCore.StagedFileName(row.Record, source));
                         File.Copy(source, staged, true);
                         File.SetLastWriteTimeUtc(staged, DateTime.UtcNow);
 
-                        var displayName = asset.HasProperty(ObjectPropertyNames.DisplayName) ? asset[ObjectPropertyNames.DisplayName] : null;
-                        var text = asset.HasProperty(ObjectPropertyNames.Text) ? asset[ObjectPropertyNames.Text] : null;
-                        var externalId = asset.HasProperty(ObjectPropertyNames.ExternalId) ? asset[ObjectPropertyNames.ExternalId] : null;
-
-                        Session.ChangeAsset(asset, staged);
-                        Session.WaitForAssetProcessing(new WaitForAssetProcessingArgs());
+                        row.Kept = new KeptAssetFields
+                        {
+                            Source = source,
+                            DisplayName = asset.HasProperty(ObjectPropertyNames.DisplayName) ? asset[ObjectPropertyNames.DisplayName] : null,
+                            Text = asset.HasProperty(ObjectPropertyNames.Text) ? asset[ObjectPropertyNames.Text] : null,
+                            ExternalId = asset.HasProperty(ObjectPropertyNames.ExternalId) ? asset[ObjectPropertyNames.ExternalId] : null,
+                        };
+                        return new AssetChange<TransferRow> { Item = row, Asset = asset, NewFile = staged };
+                    },
+                    aFinish: change =>
+                    {
+                        var row = change.Item;
+                        var asset = change.Asset;
+                        var kept = (KeptAssetFields)row.Kept;
 
                         // ChangeAsset can return without error and still leave the old file in place, so the
                         // stored file itself is the only proof that the replacement happened.
-                        if (!WaitForStoredContent(asset, source, ReplaceLandTimeoutSeconds))
+                        if (!WaitForStoredContent(asset, kept.Source, ReplaceLandTimeoutSeconds))
                             throw new InvalidOperationException("articy kept the old file: the stored voice-over did not change.");
 
-                        if (displayName != null) asset[ObjectPropertyNames.DisplayName] = displayName;
-                        if (text != null) asset[ObjectPropertyNames.Text] = text;
-                        if (externalId != null) asset[ObjectPropertyNames.ExternalId] = externalId;
+                        if (kept.DisplayName != null) asset[ObjectPropertyNames.DisplayName] = kept.DisplayName;
+                        if (kept.Text != null) asset[ObjectPropertyNames.Text] = kept.Text;
+                        if (kept.ExternalId != null) asset[ObjectPropertyNames.ExternalId] = kept.ExternalId;
 
                         row.Status = TransferStatus.Done;
                         row.Selectable = row.Selected = false;
                         row.Choices = null;
                         row.Detail = "replaced from " + row.Choice + " · now " + Path.GetFileName(asset[ObjectPropertyNames.AbsoluteFilePath] as string ?? "");
+                        row.Kept = null;
                         replaced++;
-                    }
-                    catch (Exception ex)
+                    },
+                    aFailed: (row, reason) =>
                     {
                         row.Status = TransferStatus.Failed;
-                        row.Detail = ex.Message;
+                        row.Detail = reason;
+                        row.Kept = null;
                         failed++;
-                    }
-                }
+                    },
+                    window,
+                    "Replacing voice-over files");
+
+                LastImportTiming = summary.TimingLine(replaced + failed)
+                    + (summary.Stopped ? $" Stopped early: {summary.NotStarted} row(s) not started." : "");
 
                 Session.WaitForAssetProcessing(new WaitForAssetProcessingArgs());
                 DrainDispatcher();
             }
             finally
             {
+                window.Finish();
                 try { Directory.Delete(temp, true); } catch { /* articy may still hold a staged file; the temp folder is harmless */ }
             }
 
             return (replaced, failed);
+        }
+
+        /// <summary>How the last import went in time, for the window's summary line.</summary>
+        internal string LastImportTiming { get; private set; }
+
+        /// <summary>The asset fields an import puts back after the replacement, and the file it came from.</summary>
+        private sealed class KeptAssetFields
+        {
+            public string Source;
+            public object DisplayName;
+            public object Text;
+            public object ExternalId;
         }
 
         /// <summary>

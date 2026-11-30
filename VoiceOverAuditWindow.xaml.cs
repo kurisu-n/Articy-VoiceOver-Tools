@@ -54,10 +54,6 @@ namespace Kurisu.VoiceOverTools
         public void Populate(
             string scopeSummary,
             IReadOnlyList<Row> rows,
-            int missing,
-            int corrupted,
-            int overlapping,
-            int empty,
             IReadOnlyList<string> speakers,
             IReadOnlyList<string> propertyNames,
             IReadOnlyList<string> pathPrefixes,
@@ -71,10 +67,7 @@ namespace Kurisu.VoiceOverTools
             _totalCount = rows.Count;
 
             ScopeTextBlock.Text = scopeSummary;
-            MissingCount.Text = missing.ToString();
-            CorruptedCount.Text = corrupted.ToString();
-            OverlappingCount.Text = overlapping.ToString();
-            EmptyCount.Text = empty.ToString();
+            UpdateCategoryCounts();
 
             // Build the character filter list with "(all characters)" first.
             var characters = new List<string> { AllCharactersOption };
@@ -93,12 +86,25 @@ namespace Kurisu.VoiceOverTools
             ApplyFilter();
         }
 
-        // ─── Empty toggle (4th category-style pill) ─────────────────────────────────────────────
+        // ─── Empty-transcript toggle (right of the separator) ───────────────────────────────────
 
         private void EmptyFilter_Click(object sender, RoutedEventArgs e)
         {
             _includeEmpty = EmptyToggle.IsChecked == true;
+            UpdateCategoryCounts();
             ApplyFilter();
+        }
+
+        // The category counts follow the empty-transcript toggle, so each count matches what its
+        // category lists. The toggle's own count is always the issues on lines with no transcript.
+        private void UpdateCategoryCounts()
+        {
+            int Count(int key) => _allRows.Count(r => r.CategoryKey == key && (_includeEmpty || !string.IsNullOrWhiteSpace(r.LineText)));
+
+            MissingCount.Text = Count(0).ToString();
+            CorruptedCount.Text = Count(1).ToString();
+            OverlappingCount.Text = Count(2).ToString();
+            EmptyCount.Text = _allRows.Count(r => string.IsNullOrWhiteSpace(r.LineText)).ToString();
         }
 
         // ─── Property toggles (dynamic per audit) ───────────────────────────────────────────────

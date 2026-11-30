@@ -232,7 +232,8 @@ namespace Kurisu.VoiceOverTools
             {
                 Mouse.OverrideCursor = Cursors.Wait;
                 var (done, failed) = mImportMode ? mPlugin.RunImport(mPlannedSettings, mRows) : VoiceOverTransferCore.RunExport(mRows);
-                FooterTextBlock.Text = (mImportMode ? $"Replaced {done}" : $"Wrote {done}") + (failed > 0 ? $", {failed} failed (see the rows)." : ".");
+                FooterTextBlock.Text = (mImportMode ? $"Replaced {done}" : $"Wrote {done}") + (failed > 0 ? $", {failed} failed (see the rows)." : ".")
+                    + (mImportMode && !string.IsNullOrEmpty(mPlugin.LastImportTiming) ? " " + mPlugin.LastImportTiming : "");
             }
             finally
             {

@@ -78,6 +78,9 @@ namespace Kurisu.VoiceOverTools.Core
         public string Choice { get; set; }
         public bool HasChoices => Choices != null && Choices.Count > 0;
 
+        /// <summary>What an import keeps about a row between staging its file and checking it, or null.</summary>
+        public object Kept { get; set; }
+
         public string StatusText => Status switch
         {
             TransferStatus.Ready => "Ready",

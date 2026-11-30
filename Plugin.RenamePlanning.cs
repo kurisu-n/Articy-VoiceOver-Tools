@@ -31,6 +31,7 @@ namespace Kurisu.VoiceOverTools
             public string CurrentDisplayName;
             public string PlannedDisplayName;
             public string SourcePath;
+            public string FullDescription;
             public RenameCategory Category;
             public bool IsMultiBound;
         }
@@ -100,35 +101,128 @@ namespace Kurisu.VoiceOverTools
                 if (!ConfirmMultiBoundRename(actionableMultiBound)) return;
             }
 
-            int executedRenames = 0;
-            int executedDisplayOnly = 0;
-            var touchedFragments = new HashSet<ulong>();
+            ExecuteRenamePlan(plan, alreadyCorrect + targetExists + sourceMissing);
+        }
 
-            foreach (var entry in plan)
+        /// <summary>
+        /// Applies the plan: display names first, then the file renames through articy's batch call with a
+        /// progress window, then a report with what failed and how long it took.
+        /// </summary>
+        /// <remarks>
+        /// An asset several lines share appears in the plan once per line, and only its last entry is
+        /// applied, which is where renaming it once per line would have ended anyway. Each rename is read
+        /// back before its display name and external id are written, since articy can report a change it
+        /// did not make.
+        /// </remarks>
+        private void ExecuteRenamePlan(List<RenamePlanEntry> plan, int skipped)
+        {
+            var displayOnly = plan.Where(p => p.Category == RenameCategory.DisplayOnly && p.Asset != null && p.Asset.IsValid).ToList();
+            var renames = plan
+                .Where(p => p.Category == RenameCategory.WillRename && p.Asset != null && p.Asset.IsValid)
+                .GroupBy(p => p.Asset.Id)
+                .Select(g => g.Last())
+                .ToList();
+
+            var failures = new List<string>();
+            int renamed = 0;
+            BatchRunSummary summary = null;
+            var window = BatchProgressWindow.Open("Rename Voice-Overs");
+
+            try
             {
-                if (entry.Category != RenameCategory.WillRename && entry.Category != RenameCategory.DisplayOnly)
-                    continue;
-
-                if (entry.Fragment == null || !entry.Fragment.IsValid) continue;
-
-                if (touchedFragments.Add(entry.Fragment.Id))
+                for (int i = 0; i < displayOnly.Count; i++)
                 {
-                    RenameSingleVoiceOver(entry.Fragment);
+                    var entry = displayOnly[i];
+                    SetAudioAssetText(entry.Asset, entry.PlannedDisplayName, entry.FullDescription);
+                    if (i % ChangeBatchSize == 0)
+                        window.Report("Updating display names", i, displayOnly.Count, null);
                 }
 
-                if (entry.Category == RenameCategory.WillRename) executedRenames++;
-                else executedDisplayOnly++;
+                var originalDisplayNames = new Dictionary<ulong, string>();
+
+                summary = RunAssetChangeBatches(
+                    renames,
+                    aPrepare: entry =>
+                    {
+                        if (string.IsNullOrEmpty(entry.SourcePath) || !File.Exists(entry.SourcePath))
+                            throw new InvalidOperationException("the stored file is gone from disk");
+                        if (CopyExists(entry.SourcePath, entry.PlannedFileName))
+                            throw new InvalidOperationException("a file with the new name is already there");
+
+                        var newPath = CopyFile(entry.SourcePath, entry.PlannedFileName);
+                        if (newPath == null)
+                            throw new InvalidOperationException("the file could not be copied under its new name");
+
+                        originalDisplayNames[entry.Asset.Id] = entry.Asset[ObjectPropertyNames.DisplayName] as string;
+                        return new AssetChange<RenamePlanEntry> { Item = entry, Asset = entry.Asset, NewFile = newPath };
+                    },
+                    aFinish: change =>
+                    {
+                        var entry = change.Item;
+                        if (!WaitForStoredName(entry.Asset, entry.PlannedFileName, ReplaceLandTimeoutSeconds))
+                            throw new InvalidOperationException("articy kept the old file name");
+
+                        SetAudioAssetText(entry.Asset, entry.PlannedDisplayName, entry.FullDescription);
+                        originalDisplayNames.TryGetValue(entry.Asset.Id, out var originalDisplay);
+                        SetAudioAssetExternalID(entry.Asset, originalDisplay);
+                        renamed++;
+                    },
+                    aFailed: (entry, reason) => failures.Add($"{entry.LocalIdHex} [{entry.LanguageCode}]: {reason}"),
+                    window,
+                    "Renaming voice-over files");
+            }
+            finally
+            {
+                window.Finish();
             }
 
-            Session.WaitForAssetProcessing(new WaitForAssetProcessingArgs());
+            var report = new System.Text.StringBuilder();
+            report.AppendLine(summary != null && summary.Stopped ? "Rename stopped before the end." : "Rename pass complete.");
+            report.AppendLine();
+            report.AppendLine($"Renamed:             {renamed} of {renames.Count}");
+            report.AppendLine($"Display name only:   {displayOnly.Count}");
+            report.AppendLine($"Failed:              {failures.Count}");
+            if (summary != null && summary.Stopped)
+                report.AppendLine($"Not started:         {summary.NotStarted} (run Rename again for these)");
+            report.AppendLine($"Skipped by the plan: {skipped}");
+            report.AppendLine();
+            report.AppendLine(summary?.TimingLine(renames.Count - (summary?.NotStarted ?? 0)) ?? "");
 
-            ShowReport("Rename Complete",
-                $"Rename pass complete.\n\n" +
-                $"Fragments touched:   {touchedFragments.Count}\n" +
-                $"Full renames:        {executedRenames}\n" +
-                $"Display-only:        {executedDisplayOnly}\n" +
-                $"Skipped (already correct / target exists / source missing): " +
-                $"{alreadyCorrect + targetExists + sourceMissing}");
+            if (failures.Count > 0)
+            {
+                report.AppendLine();
+                report.AppendLine("Failed:");
+                foreach (var line in failures.Take(20)) report.AppendLine("  " + line);
+                if (failures.Count > 20) report.AppendLine($"  ...and {failures.Count - 20} more");
+            }
+
+            if (summary != null && summary.ArticyErrors.Count > 0)
+            {
+                report.AppendLine();
+                report.AppendLine("articy reported:");
+                foreach (var line in summary.ArticyErrors.Distinct().Take(10)) report.AppendLine("  " + line);
+            }
+
+            ShowReport(summary != null && summary.Stopped ? "Rename Stopped" : "Rename Complete", report.ToString());
+        }
+
+        /// <summary>
+        /// Waits until the asset's stored file carries the planned name, letting articy's dispatcher run
+        /// between checks so its background copy can finish. Returns false if it has not arrived in time.
+        /// </summary>
+        private bool WaitForStoredName(ObjectProxy aAsset, string aPlannedName, double aTimeoutSeconds)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
+            {
+                var stored = Path.GetFileNameWithoutExtension(aAsset[ObjectPropertyNames.AbsoluteFilePath] as string ?? "");
+                if (stored.Contains(aPlannedName))
+                    return true;
+                if (clock.Elapsed.TotalSeconds >= aTimeoutSeconds)
+                    return false;
+                DrainDispatcher();
+                System.Threading.Thread.Sleep(100);
+            }
         }
 
         private static bool ConfirmMultiBoundRename(int actionableCount)
@@ -275,6 +369,7 @@ namespace Kurisu.VoiceOverTools
                             CurrentDisplayName = currentDisplay,
                             PlannedDisplayName = plannedDisplay,
                             SourcePath = srcPath,
+                            FullDescription = fullDescription,
                             Category = cat,
                             IsMultiBound = multiBoundAssets.Contains(asset.Id)
                         });

@@ -49,6 +49,7 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
 
@@ -94,7 +95,13 @@
                     </StackPanel>
                 </ToggleButton>
 
-                <ToggleButton Grid.Row="0" Grid.Column="3"
+                <!-- the three categories are kinds of issue; the toggle to its right only decides whether lines
+                     without a transcript are counted and listed -->
+                <Rectangle Grid.Row="0" Grid.Column="3"
+                           Width="1" Margin="8,4"
+                           Fill="{DynamicResource BorderLightBrush}"/>
+
+                <ToggleButton Grid.Row="0" Grid.Column="4"
                               x:Name="EmptyToggle"
                               Style="{DynamicResource CategoryToggleStyle}"
                               IsChecked="False"
@@ -103,12 +110,12 @@
                         <TextBlock Text="—" Foreground="{DynamicResource TextSecondaryBrush}" FontFamily="Consolas" FontSize="14" FontWeight="Bold" Margin="0,0,6,0"/>
                         <StackPanel>
                             <TextBlock x:Name="EmptyCount" Text="0" FontWeight="Bold"/>
-                            <TextBlock Text="Empty (off)" Style="{DynamicResource HintTextStyle}"/>
+                            <TextBlock Text="Count empty transcripts" Style="{DynamicResource HintTextStyle}"/>
                         </StackPanel>
                     </StackPanel>
                 </ToggleButton>
 
-                <StackPanel Grid.Row="1" Grid.ColumnSpan="4"
+                <StackPanel Grid.Row="1" Grid.ColumnSpan="5"
                             x:Name="PropertyAreaPanel"
                             Orientation="Horizontal"
                             Margin="2,6,0,0">
@@ -120,7 +127,7 @@
                                 Orientation="Horizontal"/>
                 </StackPanel>
 
-                <TextBlock Grid.Row="2" Grid.ColumnSpan="4"
+                <TextBlock Grid.Row="2" Grid.ColumnSpan="5"
                            x:Name="FilterStatusTextBlock"
                            Style="{DynamicResource HintTextStyle}"
                            Text="Click a category, property, character, or path to filter."

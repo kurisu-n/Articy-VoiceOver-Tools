@@ -37,11 +37,19 @@
         </Grid>
 
         <!-- Mode -->
-        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
-            <ToggleButton x:Name="ExportModeToggle" Content="Export" Style="{DynamicResource CategoryToggleStyle}" Margin="0,0,6,0" Click="ModeToggle_Click"/>
-            <ToggleButton x:Name="ImportModeToggle" Content="Import" Style="{DynamicResource CategoryToggleStyle}" Click="ModeToggle_Click"/>
-            <TextBlock x:Name="ModeHintTextBlock" Style="{DynamicResource HintTextStyle}" VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"/>
-        </StackPanel>
+        <Grid Grid.Row="1" Margin="0,0,0,8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Border BorderBrush="{DynamicResource BorderLightBrush}" BorderThickness="0,0,0,1">
+                <StackPanel Orientation="Horizontal">
+                    <ToggleButton x:Name="ExportModeToggle" Content="Export" Style="{DynamicResource ModeTabStyle}" Margin="0,0,2,0" Click="ModeToggle_Click"/>
+                    <ToggleButton x:Name="ImportModeToggle" Content="Import" Style="{DynamicResource ModeTabStyle}" Click="ModeToggle_Click"/>
+                </StackPanel>
+            </Border>
+            <TextBlock Grid.Row="1" x:Name="ModeHintTextBlock" Style="{DynamicResource HintTextStyle}" Margin="2,6,0,0" TextWrapping="Wrap"/>
+        </Grid>
 
         <!-- Options -->
         <Grid Grid.Row="2" Margin="0,0,0,8">
