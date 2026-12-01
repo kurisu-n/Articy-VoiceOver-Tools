@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
 // Everything the Export / Import Voice-Overs window decides, with no articy types, so it can be
@@ -61,27 +63,121 @@ namespace Kurisu.VoiceOverTools.Core
         Conflict,
         Missing,
         Unchanged,
+        SameContent,
         NoMatch,
         Done,
         Failed,
     }
 
-    /// <summary>One row of either preview. Choices is only used by import rows.</summary>
-    public sealed class TransferRow
+    public enum TransferAction
     {
-        public TransferStatus Status { get; set; }
-        public string Title { get; set; }
-        public string Detail { get; set; }
-        public bool Selected { get; set; }
-        public bool Selectable { get; set; }
-        public List<string> Choices { get; set; }
-        public string Choice { get; set; }
-        public bool HasChoices => Choices != null && Choices.Count > 0;
+        None,
+        Replace,
+        ImportNew,
+    }
+
+    /// <summary>One row of any preview. Choices is used by import and language-match rows.</summary>
+    public sealed class TransferRow : INotifyPropertyChanged
+    {
+        private TransferStatus _status;
+        private TransferAction _action;
+        private string _title;
+        private string _detail;
+        private bool _selected;
+        private bool _selectable;
+        private List<string> _choices;
+        private string _choice;
+
+        public event PropertyChangedEventHandler PropertyChanged;
+
+        private void Notify([CallerMemberName] string aProperty = null) =>
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(aProperty));
+
+        public TransferStatus Status
+        {
+            get => _status;
+            set { if (_status == value) return; _status = value; Notify(); Notify(nameof(StatusText)); }
+        }
+
+        public TransferAction Action
+        {
+            get => _action;
+            set { if (_action == value) return; _action = value; Notify(); Notify(nameof(StatusText)); }
+        }
+
+        public bool HasScriptDrift { get; set; }
+
+        public string Title
+        {
+            get => _title;
+            set { if (_title == value) return; _title = value; Notify(); }
+        }
+
+        public string Detail
+        {
+            get => _detail;
+            set { if (_detail == value) return; _detail = value; Notify(); }
+        }
+
+        public bool Selected
+        {
+            get => _selected;
+            set { if (_selected == value) return; _selected = value; Notify(); }
+        }
+
+        public bool Selectable
+        {
+            get => _selectable;
+            set { if (_selectable == value) return; _selectable = value; Notify(); }
+        }
+
+        public List<string> Choices
+        {
+            get => _choices;
+            set { _choices = value; Notify(); Notify(nameof(HasChoices)); }
+        }
+
+        public string Choice
+        {
+            get => _choice;
+            set { if (_choice == value) return; _choice = value; Notify(); }
+        }
+
+        public bool HasChoices => _choices != null && _choices.Count > 0;
 
         /// <summary>What an import keeps about a row between staging its file and checking it, or null.</summary>
         public object Kept { get; set; }
 
-        public string StatusText => Status switch
+        public string StatusText
+        {
+            get
+            {
+                if (_action == TransferAction.Replace)
+                {
+                    return _status switch
+                    {
+                        TransferStatus.Ready => "Replace",
+                        TransferStatus.SameContent => "Same audio",
+                        TransferStatus.Conflict => "Conflict (replace)",
+                        TransferStatus.Missing => "Missing (replace)",
+                        _ => BaseStatusText,
+                    };
+                }
+                if (_action == TransferAction.ImportNew)
+                {
+                    return _status switch
+                    {
+                        TransferStatus.Ready => "New asset",
+                        TransferStatus.Conflict => "Conflict (new)",
+                        TransferStatus.Missing => "Missing (new)",
+                        _ => BaseStatusText,
+                    };
+                }
+                return BaseStatusText;
+            }
+        }
+
+        private string BaseStatusText => _status switch
         {
             TransferStatus.Ready => "Ready",
             TransferStatus.Exists => "Exists, skip",
@@ -89,6 +185,7 @@ namespace Kurisu.VoiceOverTools.Core
             TransferStatus.Conflict => "Conflict",
             TransferStatus.Missing => "Missing",
             TransferStatus.Unchanged => "Unchanged",
+            TransferStatus.SameContent => "Same audio",
             TransferStatus.NoMatch => "No match",
             TransferStatus.Done => "Done",
             _ => "Failed",
@@ -98,13 +195,40 @@ namespace Kurisu.VoiceOverTools.Core
         public string SourcePath;
         public string TargetPath;
 
-        // Import
+        // Import (replace existing asset, or import and bind a new asset for an unbound slot)
         public VoRecord Record;
+        public SpreadsheetSlot SpreadsheetSlot;
         public int SharedBy;
 
         // Language matching: the fragment slot to bind, and the asset id behind each choice.
         public LanguageSlot Slot;
         public Dictionary<string, ulong> ChoiceAssets;
+    }
+
+    /// <summary>
+    /// One voice-over slot under the picked object for spreadsheet import, bound or unbound.
+    /// When BoundRecord is present, the slot already has an asset for Culture and will be replaced;
+    /// when BoundRecord is null, a new asset will be imported and bound.
+    /// </summary>
+    public sealed class SpreadsheetSlot
+    {
+        public ulong FragmentId;
+        public string Property;
+        public string Culture;
+        public string FragmentPath;
+        public string Speaker;
+        public string FragmentText;
+        public VoRecord BoundRecord;
+    }
+
+    /// <summary>Result of planning a spreadsheet-driven voice-over import.</summary>
+    public sealed class SpreadsheetPlan
+    {
+        public List<TransferRow> Rows = new List<TransferRow>();
+        public string DetectedCulture;
+        public string LanguageWarning;
+        public int BlankFilenameRows;
+        public int ScriptDriftCount;
     }
 
     /// <summary>One voice-over slot: a fragment's voice-over text property, with what it already holds per language.</summary>
@@ -488,19 +612,34 @@ namespace Kurisu.VoiceOverTools.Core
         }
 
         /// <summary>
-        /// Rows the import would apply: a clean match that is ticked, or a conflict where a file has been
-        /// picked in its dropdown. A conflict left on "(skip)" is never applied.
+        /// Rows the import would apply: a ticked Ready or SameContent row, or a conflict where a file has
+        /// been picked in its dropdown. A conflict left on "(skip)" is never applied.
         /// </summary>
         public static IEnumerable<TransferRow> RowsToApply(IEnumerable<TransferRow> aRows)
         {
-            return aRows.Where(r => r.Record != null && r.Choice != null && r.Choice != SkipChoice
-                && (r.Status == TransferStatus.Conflict || (r.Status == TransferStatus.Ready && r.Selectable && r.Selected)));
+            return aRows.Where(r =>
+                (r.Record != null || (r.Action == TransferAction.ImportNew && r.SpreadsheetSlot != null))
+                && r.Choice != null && r.Choice != SkipChoice
+                && (r.Status == TransferStatus.Conflict
+                    || ((r.Status == TransferStatus.Ready || r.Status == TransferStatus.SameContent) && r.Selectable && r.Selected)));
         }
 
         /// <summary>The name the replacement is staged under: the stored name without its tag, with the new file's extension.</summary>
         public static string StagedFileName(VoRecord aRecord, string aChosenFile)
         {
             return SplitTag(aRecord.StoredName).Base + Path.GetExtension(aChosenFile);
+        }
+
+        /// <summary>Formats a 64-bit articy id as the 16-digit hex string used in LocaId and voice-over file names.</summary>
+        public static string FormatFragmentId(ulong aFragmentId) => $"0x{aFragmentId:X16}";
+
+        /// <summary>The base file name for a brand-new asset imported for a slot: 0x&lt;id&gt;_&lt;culture&gt;.</summary>
+        public static string NewAssetBaseName(ulong aFragmentId, string aCulture) => $"{FormatFragmentId(aFragmentId)}_{aCulture}";
+
+        /// <summary>The staged file name for a brand-new asset imported for a slot.</summary>
+        public static string StagedNewFileName(SpreadsheetSlot aSlot, string aChosenFile)
+        {
+            return NewAssetBaseName(aSlot.FragmentId, aSlot.Culture) + Path.GetExtension(aChosenFile);
         }
 
         private static void AddKey(Dictionary<string, List<VoRecord>> aKeys, string aKey, VoRecord aRecord)
@@ -514,6 +653,444 @@ namespace Kurisu.VoiceOverTools.Core
         private static long SafeLength(Func<string, long> aLength, string aFile)
         {
             try { return aLength(aFile); } catch { return -1; }
+        }
+
+        #endregion
+
+        #region Spreadsheet import
+
+        /// <summary>
+        /// Compares a live articy line text against a spreadsheet Spoken Text cell, ignoring only
+        /// whitespace runs, line endings, curly vs straight quotes, and single-char ellipsis vs "...".
+        /// </summary>
+        public static bool TextsMatchNormalized(string aArticyText, string aSpreadsheetText)
+        {
+            return string.Equals(NormalizeLineText(aArticyText), NormalizeLineText(aSpreadsheetText), StringComparison.Ordinal);
+        }
+
+        private static string NormalizeLineText(string aText)
+        {
+            if (string.IsNullOrWhiteSpace(aText)) return "";
+            var s = aText
+                .Replace("\r\n", " ")
+                .Replace('\r', ' ')
+                .Replace('\n', ' ')
+                .Replace("\u2026", "...")
+                .Replace('\u201C', '"')
+                .Replace('\u201D', '"')
+                .Replace('\u2018', '\'')
+                .Replace('\u2019', '\'');
+
+            var sb = new System.Text.StringBuilder(s.Length);
+            bool inSpace = false;
+            foreach (var ch in s.Trim())
+            {
+                if (char.IsWhiteSpace(ch))
+                {
+                    if (!inSpace) { sb.Append(' '); inSpace = true; }
+                }
+                else
+                {
+                    sb.Append(ch);
+                    inSpace = false;
+                }
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Plans a spreadsheet-driven import using LocaId strictly as the fragment/property anchor and
+        /// strict filename lookup in the folder. Rows whose slot already holds an asset plan as Replace;
+        /// unbound slots plan as ImportNew. Missing files never guess silently: when unmatched audio
+        /// files remain in the folder, they are offered in the row's dropdown starting on "(skip)".
+        /// Script text differences keep Ready rows ticked with an explicit warning note.
+        /// </summary>
+        public static SpreadsheetPlan PlanSpreadsheetImport(
+            IEnumerable<SpreadsheetSlot> aSlots,
+            SpreadsheetDocument aDocument,
+            string aTargetCulture,
+            string aFolder,
+            IEnumerable<string> aFiles,
+            Func<string, string, bool> aSameContent = null,
+            Func<string, long> aFileLength = null,
+            bool aOverrideSameContent = false)
+        {
+            aSameContent ??= (_, _) => false;
+            aFileLength ??= f => new FileInfo(f).Length;
+
+            var plan = new SpreadsheetPlan
+            {
+                DetectedCulture = aDocument?.DetectedCulture,
+            };
+
+            if (!string.IsNullOrEmpty(aDocument?.DetectedCulture)
+                && !string.IsNullOrEmpty(aTargetCulture)
+                && !string.Equals(aDocument.DetectedCulture, aTargetCulture, StringComparison.OrdinalIgnoreCase))
+            {
+                plan.LanguageWarning = $"Spreadsheet header names '{aDocument.DetectedCulture}', but target language is '{aTargetCulture}'.";
+            }
+
+            var slotList = (aSlots ?? Array.Empty<SpreadsheetSlot>()).ToList();
+            var slotsByFrag = slotList.GroupBy(s => s.FragmentId).ToDictionary(g => g.Key, g => g.ToList());
+            var sharedByAsset = slotList
+                .Where(s => s.BoundRecord != null)
+                .GroupBy(s => s.BoundRecord.AssetId)
+                .ToDictionary(g => g.Key, g => g.Select(s => s.FragmentId).Distinct().Count());
+
+            var allAudioFiles = (aFiles ?? Array.Empty<string>())
+                .Where(f => AudioExtensions.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
+                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var byRelative = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var byFileName = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in allAudioFiles)
+            {
+                var rel = Path.GetRelativePath(aFolder, file);
+                byRelative[rel.Replace('\\', '/')] = file;
+
+                var fn = Path.GetFileName(file);
+                if (!byFileName.TryGetValue(fn, out var list))
+                    byFileName[fn] = list = new List<string>();
+                list.Add(file);
+            }
+
+            var unmatchedRows = new List<TransferRow>();
+            var resolvedBySlot = new Dictionary<(ulong FragmentId, string Property), List<(SpreadsheetEntry Entry, List<string> MatchedFiles, bool FileMissing, string ExtraProblem)>>();
+            var slotOrder = new List<(ulong FragmentId, string Property)>();
+            var slotLookup = new Dictionary<(ulong FragmentId, string Property), SpreadsheetSlot>();
+            var usedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var entry in aDocument?.Entries ?? new List<SpreadsheetEntry>())
+            {
+                if (string.IsNullOrWhiteSpace(entry.AudioFilename))
+                {
+                    plan.BlankFilenameRows++;
+                    continue;
+                }
+
+                if (entry.FragmentId == null)
+                {
+                    unmatchedRows.Add(new TransferRow
+                    {
+                        Status = TransferStatus.NoMatch,
+                        Title = $"Row {entry.RowNumber}: {entry.RawLocaId}",
+                        Detail = $"Invalid or missing LocaId (file: {entry.AudioFilename}). Only hex LocaId values such as 0x010000000000040F.Text are matched.",
+                    });
+                    continue;
+                }
+
+                var fragId = entry.FragmentId.Value;
+                if (!slotsByFrag.TryGetValue(fragId, out var fragSlots) || fragSlots.Count == 0)
+                {
+                    unmatchedRows.Add(new TransferRow
+                    {
+                        Status = TransferStatus.NoMatch,
+                        Title = $"Row {entry.RowNumber}: {FormatFragmentId(fragId)}",
+                        Detail = $"No dialogue fragment with LocaId {entry.RawLocaId} exists under the picked object (file: {entry.AudioFilename}).",
+                    });
+                    continue;
+                }
+
+                SpreadsheetSlot matchedSlot = null;
+                string slotProblem = null;
+                if (entry.HasPropertyConflict)
+                {
+                    slotProblem = $"LocaId names property '{entry.LocaIdProperty}', but the Property column says '{entry.PropertyColumn}'";
+                    matchedSlot = fragSlots.FirstOrDefault(s => string.Equals(s.Property, entry.LocaIdProperty, StringComparison.OrdinalIgnoreCase)) ?? fragSlots[0];
+                }
+                else if (!string.IsNullOrEmpty(entry.EffectiveProperty))
+                {
+                    matchedSlot = fragSlots.FirstOrDefault(s => string.Equals(s.Property, entry.EffectiveProperty, StringComparison.OrdinalIgnoreCase));
+                    if (matchedSlot == null)
+                    {
+                        unmatchedRows.Add(new TransferRow
+                        {
+                            Status = TransferStatus.NoMatch,
+                            Title = $"Row {entry.RowNumber}: {entry.RawLocaId}",
+                            Detail = $"Fragment {FormatFragmentId(fragId)} has no voice-over property '{entry.EffectiveProperty}' (file: {entry.AudioFilename}).",
+                        });
+                        continue;
+                    }
+                }
+                else if (fragSlots.Count == 1)
+                {
+                    matchedSlot = fragSlots[0];
+                }
+                else
+                {
+                    unmatchedRows.Add(new TransferRow
+                    {
+                        Status = TransferStatus.Conflict,
+                        Title = $"Row {entry.RowNumber}: {entry.RawLocaId}",
+                        Detail = $"LocaId has no .Property suffix and fragment {FormatFragmentId(fragId)} has {fragSlots.Count} voice-over properties ({string.Join(", ", fragSlots.Select(s => s.Property))}).",
+                    });
+                    continue;
+                }
+
+                var key = (matchedSlot.FragmentId, matchedSlot.Property);
+                if (!resolvedBySlot.TryGetValue(key, out var entriesForSlot))
+                {
+                    resolvedBySlot[key] = entriesForSlot = new List<(SpreadsheetEntry, List<string>, bool, string)>();
+                    slotOrder.Add(key);
+                    slotLookup[key] = matchedSlot;
+                }
+
+                var matchedFiles = ResolveStrictSpreadsheetFile(entry.AudioFilename, byRelative, byFileName);
+                bool fileMissing = matchedFiles.Count == 0;
+                foreach (var f in matchedFiles)
+                    usedFiles.Add(f);
+
+                entriesForSlot.Add((entry, matchedFiles, fileMissing, slotProblem));
+            }
+
+            var unmatchedDiskRelatives = allAudioFiles
+                .Where(f => !usedFiles.Contains(f))
+                .Select(f => Path.GetRelativePath(aFolder, f))
+                .OrderBy(r => r, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var assetToSlotKeys = new Dictionary<ulong, List<(ulong FragmentId, string Property)>>();
+            foreach (var key in slotOrder)
+            {
+                var slot = slotLookup[key];
+                if (slot.BoundRecord == null) continue;
+                if (!assetToSlotKeys.TryGetValue(slot.BoundRecord.AssetId, out var list))
+                    assetToSlotKeys[slot.BoundRecord.AssetId] = list = new List<(ulong, string)>();
+                list.Add(key);
+            }
+
+            var plannedRows = new List<TransferRow>();
+            var handledSharedAssets = new HashSet<ulong>();
+
+            foreach (var key in slotOrder)
+            {
+                var slot = slotLookup[key];
+                var items = resolvedBySlot[key];
+                var isReplace = slot.BoundRecord != null;
+                var action = isReplace ? TransferAction.Replace : TransferAction.ImportNew;
+
+                if (isReplace && assetToSlotKeys[slot.BoundRecord.AssetId].Count > 1)
+                {
+                    var assetId = slot.BoundRecord.AssetId;
+                    if (handledSharedAssets.Contains(assetId))
+                        continue;
+
+                    var siblingKeys = assetToSlotKeys[assetId];
+                    var allSiblingFiles = siblingKeys
+                        .SelectMany(k => resolvedBySlot[k].SelectMany(x => x.MatchedFiles))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                    var anySiblingMissing = siblingKeys.Any(k => resolvedBySlot[k].Any(x => x.FileMissing));
+
+                    bool allSameContent = !anySiblingMissing && allSiblingFiles.Count > 0
+                        && allSiblingFiles.Skip(1).All(f => aSameContent(allSiblingFiles[0], f));
+
+                    if (allSameContent)
+                    {
+                        handledSharedAssets.Add(assetId);
+                    }
+                    else
+                    {
+                        items = items.Select(x => (
+                            x.Entry,
+                            x.MatchedFiles,
+                            x.FileMissing,
+                            string.IsNullOrEmpty(x.ExtraProblem)
+                                ? $"this asset is shared by {siblingKeys.Count} rows in the spreadsheet with different files"
+                                : x.ExtraProblem + $", shared by {siblingKeys.Count} rows with different files")).ToList();
+                    }
+                }
+
+                var firstEntry = items[0].Entry;
+                var problems = new List<string>();
+                var notes = new List<string>();
+
+                foreach (var it in items)
+                {
+                    if (!string.IsNullOrEmpty(it.ExtraProblem))
+                        problems.Add(it.ExtraProblem);
+                }
+
+                var candidateFiles = items
+                    .SelectMany(x => x.MatchedFiles)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (candidateFiles.Count > 1
+                    && candidateFiles.Skip(1).All(f => aSameContent(candidateFiles[0], f))
+                    && candidateFiles.Select(f => Path.GetExtension(f).ToLowerInvariant()).Distinct().Count() == 1)
+                {
+                    notes.Add($"{candidateFiles.Count} identical copies found, using {Path.GetRelativePath(aFolder, candidateFiles[0])}");
+                    candidateFiles = new List<string> { candidateFiles[0] };
+                }
+
+                if (items.Count > 1 && candidateFiles.Count > 1)
+                    problems.Add($"{items.Count} spreadsheet rows target this LocaId with different files");
+                else if (candidateFiles.Count > 1)
+                    problems.Add($"{candidateFiles.Count} files in the folder match '{firstEntry.AudioFilename}'");
+
+                bool anyMissing = items.Any(x => x.FileMissing);
+                if (anyMissing)
+                {
+                    var missingNames = string.Join(", ", items.Where(x => x.FileMissing).Select(x => "'" + x.Entry.AudioFilename + "'").Distinct());
+                    problems.Add($"file {missingNames} was not found in the folder");
+                }
+
+                foreach (var file in candidateFiles)
+                {
+                    if (SafeLength(aFileLength, file) == 0)
+                        problems.Add($"{Path.GetFileName(file)} is empty (0 bytes)");
+                    if (isReplace && !string.Equals(Path.GetExtension(file), slot.BoundRecord.Extension, StringComparison.OrdinalIgnoreCase))
+                        problems.Add($"{Path.GetFileName(file)} is {Path.GetExtension(file)}, the stored file is {slot.BoundRecord.Extension}");
+                }
+
+                bool scriptDrift = false;
+                string driftNote = null;
+                if (!string.IsNullOrWhiteSpace(firstEntry.SpokenText)
+                    && !TextsMatchNormalized(slot.FragmentText, firstEntry.SpokenText))
+                {
+                    scriptDrift = true;
+                    plan.ScriptDriftCount++;
+                    driftNote = $"Warning: line text in articy differs from spreadsheet (articy: {QuoteShort(slot.FragmentText)} · sheet: {QuoteShort(firstEntry.SpokenText)})";
+                }
+
+                var plannedExt = candidateFiles.Count == 1
+                    ? Path.GetExtension(candidateFiles[0])
+                    : Path.GetExtension(firstEntry.AudioFilename);
+                var title = isReplace
+                    ? $"{slot.BoundRecord.StoredName}{slot.BoundRecord.Extension}  ·  {slot.FragmentPath}"
+                    : $"{NewAssetBaseName(slot.FragmentId, slot.Culture)}{plannedExt} (new)  ·  {slot.FragmentPath}";
+
+                var row = new TransferRow
+                {
+                    Action = action,
+                    Title = title,
+                    Record = slot.BoundRecord,
+                    SpreadsheetSlot = slot,
+                    SharedBy = isReplace && sharedByAsset.TryGetValue(slot.BoundRecord.AssetId, out var sc) ? sc : 1,
+                    HasScriptDrift = scriptDrift,
+                };
+
+                var candidateRelatives = candidateFiles.Select(f => Path.GetRelativePath(aFolder, f)).ToList();
+
+                if (problems.Count > 0)
+                {
+                    var offered = candidateRelatives.Count > 0
+                        ? candidateRelatives
+                        : (anyMissing ? unmatchedDiskRelatives : new List<string>());
+
+                    if (offered.Count > 0)
+                    {
+                        row.Status = TransferStatus.Conflict;
+                        notes.AddRange(problems);
+                        notes.Add(anyMissing && candidateRelatives.Count == 0
+                            ? $"pick one of the {offered.Count} unmatched audio file(s) below, or leave skipped"
+                            : "pick a file below, or leave skipped");
+                        row.Choices = new List<string> { SkipChoice }.Concat(offered).ToList();
+                        row.Choice = SkipChoice;
+                    }
+                    else
+                    {
+                        row.Status = TransferStatus.Missing;
+                        notes.AddRange(problems);
+                        notes.Add("no unmatched audio files remain in the folder");
+                    }
+                    row.Selectable = false;
+                    row.Selected = false;
+                }
+                else if (isReplace && aSameContent(candidateFiles[0], slot.BoundRecord.SourcePath))
+                {
+                    if (SameStoredBaseName(slot.BoundRecord, candidateFiles[0]))
+                    {
+                        row.Status = TransferStatus.Unchanged;
+                        notes.Add($"{candidateRelatives[0]} has identical audio and matching file name");
+                    }
+                    else
+                    {
+                        row.Status = TransferStatus.SameContent;
+                        notes.Add($"same audio as stored file, different file name ({candidateRelatives[0]} vs {slot.BoundRecord.StoredName}{slot.BoundRecord.Extension})");
+                        row.Choices = new List<string> { candidateRelatives[0] };
+                        row.Choice = candidateRelatives[0];
+                        row.Selectable = true;
+                        row.Selected = aOverrideSameContent;
+                    }
+                }
+                else
+                {
+                    row.Status = TransferStatus.Ready;
+                    notes.Add(isReplace
+                        ? $"replace existing asset with {candidateRelatives[0]}"
+                        : $"import {candidateRelatives[0]} as a new asset named {NewAssetBaseName(slot.FragmentId, slot.Culture)}{plannedExt} and bind to {slot.Property} [{slot.Culture}]");
+                    row.Choices = new List<string> { candidateRelatives[0] };
+                    row.Choice = candidateRelatives[0];
+                    row.Selectable = true;
+                    row.Selected = true;
+                }
+
+                if (row.SharedBy > 1)
+                    notes.Add($"shared by {row.SharedBy} fragments: replacing it changes all of them");
+                if (driftNote != null)
+                    notes.Add(driftNote);
+
+                row.Detail = string.Join(" · ", notes);
+                plannedRows.Add(row);
+            }
+
+            plan.Rows.AddRange(plannedRows);
+            plan.Rows.AddRange(unmatchedRows);
+
+            foreach (var rel in unmatchedDiskRelatives)
+            {
+                plan.Rows.Add(new TransferRow
+                {
+                    Status = TransferStatus.NoMatch,
+                    Title = rel,
+                    Detail = "Audio file in folder is not matched by any row in the spreadsheet.",
+                });
+            }
+
+            return plan;
+        }
+
+        /// <summary>
+        /// True when the candidate file's base name (ignoring articy's (XXXX) tag) and extension match the
+        /// stored asset's base name and extension. Used so "Unchanged" requires both identical content and a matching name.
+        /// </summary>
+        public static bool SameStoredBaseName(VoRecord aRecord, string aCandidateFile)
+        {
+            if (aRecord == null || string.IsNullOrEmpty(aRecord.StoredName) || string.IsNullOrEmpty(aCandidateFile))
+                return false;
+            var storedBase = SplitTag(aRecord.StoredName).Base;
+            var candidateBase = SplitTag(Path.GetFileNameWithoutExtension(aCandidateFile)).Base;
+            return string.Equals(storedBase, candidateBase, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(aRecord.Extension, Path.GetExtension(aCandidateFile), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static List<string> ResolveStrictSpreadsheetFile(
+            string aRawFilename,
+            Dictionary<string, string> aByRelative,
+            Dictionary<string, List<string>> aByFileName)
+        {
+            var norm = (aRawFilename ?? "").Trim().Replace('\\', '/').TrimStart('/');
+            if (string.IsNullOrEmpty(norm))
+                return new List<string>();
+
+            if (aByRelative.TryGetValue(norm, out var exactRel))
+                return new List<string> { exactRel };
+
+            if (!norm.Contains('/') && aByFileName.TryGetValue(norm, out var byName))
+                return new List<string>(byName);
+
+            return new List<string>();
+        }
+
+        private static string QuoteShort(string aText)
+        {
+            var clean = NormalizeLineText(aText);
+            if (clean.Length == 0) return "(empty)";
+            if (clean.Length > 48) clean = clean.Substring(0, 48) + "...";
+            return "\"" + clean + "\"";
         }
 
         #endregion

@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <Compile Include="..\VoiceOverTransferCore.cs" Link="VoiceOverTransferCore.cs" />
+    <Compile Include="..\SpreadsheetReader.cs" Link="SpreadsheetReader.cs" />
     <Compile Include="*.cs" />
   </ItemGroup>
 

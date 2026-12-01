@@ -57,7 +57,7 @@ The badges above the list filter it by category, and each row shows the file nam
 
 ## Export / Import Voice-Overs
 
-Export / Import takes the voice-over files under one object out of the project, for recording or editing, and puts the edited files back. Open it from the ribbon, or right-click an object to have it picked already. **Pick...** opens articy's own object picker. Both directions share the object, a folder, the languages to include and a **main language**.
+Export / Import takes the voice-over files under one object out of the project, for recording or editing, and puts new or edited files back. Open it from the ribbon, or right-click an object to have it picked already. **Pick...** opens articy's own object picker. The window has three tabs: **Export**, **Import by File Names**, and **Import by Spreadsheet**.
 
 ### Export
 
@@ -74,9 +74,9 @@ Export copies every voice-over under the object to the folder, after a preview. 
 
 A voice-over that several fragments share is written once. When two different files would land on the same name, both are reported and neither is written.
 
-### Import
+### Import by File Names
 
-Import searches a folder and its subfolders and replaces each voice-over whose stored name matches a file. A file that keeps its `(XXXX)` tag must match exactly, and one without it matches ignoring the tag, with or without the main language's suffix. A replaced asset keeps its display name, description and external id.
+Import by File Names searches a folder and its subfolders and replaces each voice-over whose stored name matches a file. A file that keeps its `(XXXX)` tag must match exactly, and one without it matches ignoring the tag, with or without the main language's suffix. A replaced asset keeps its display name, description and external id.
 
 The import decides nothing on its own when a match is unclear. These cases are listed as **conflicts**, each with a choice, and each stays skipped until you pick:
 
@@ -85,6 +85,21 @@ The import decides nothing on its own when a match is unclear. These cases are l
 - a file in a different format from the stored one
 
 A file identical to the stored one is skipped. A voice-over shared by several fragments is flagged, because replacing it changes the audio of all of them.
+
+### Import by Spreadsheet
+
+Import by Spreadsheet imports recordings whose file names do not follow the `0x<id>_<language>` naming scheme, using an articy voice-over export spreadsheet (`.xlsx` or `.csv`) to map each file to its line. Pick the spreadsheet (picking it fills the audio folder and detects the language from the `Spoken Text` header when present), confirm the target language, and preview.
+
+Rows are matched strictly by `LocaId` (`0x<id>.<Property>`) and strict file name lookup in the folder and its subfolders. Every row states transparently what it will do:
+
+- **Replace**: the line already has a voice-over asset for that language with different audio bytes; the existing asset's audio is replaced in place, keeping its `0x<id>_<language>` stored file name, display name, description, external id and voice-over state.
+- **Same audio**: the incoming file has identical audio bytes to the stored file, but a different file name. Left unticked by default; enable **Pre-tick identical audio when file names differ** (or tick the **Same audio** group in the **Tick** bar) to override them anyway. **Unchanged** requires both identical audio bytes and a matching file name.
+- **New asset**: the line has no voice-over bound for that language yet; the file is imported into the picked **Asset folder** under `0x<id>_<language>`, given its display name and description, and bound automatically. The Asset folder is only required when at least one new asset is being imported.
+- **Conflict (replace / new)**: missing files, typos, duplicate rows or format mismatches are never guessed silently. When unmatched audio files remain in the folder, they are offered in the row's dropdown starting on `(skip)` so you can pick the right file by hand.
+
+If a line's text in articy differs from the spreadsheet's `Spoken Text`, the row stays ticked with a warning showing both texts. If the spreadsheet's header names a different language from the target language you selected, a warning is shown in the preview and confirmation dialog.
+
+All three tabs share two preview bars above the list: **Show** toggles which row types (and text warnings) are visible, and **Tick** selects or deselects rows by type, **All**, **None**, or **Visible**.
 
 ## Match Language Voice-Overs
 

@@ -28,6 +28,7 @@ namespace Kurisu.VoiceOverTools.Tests
                 NameTests.Run();
                 ExportTests.Run();
                 ImportTests.Run();
+                SpreadsheetImportTests.Run();
                 LanguageTests.Run();
                 RoundTripTests.Run();
             }
